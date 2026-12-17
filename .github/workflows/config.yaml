@@ -1,0 +1,67 @@
+name: Daily Weather and News Briefing
+
+on:
+  schedule:
+    # 06:30 IST is 01:00 UTC.
+    - cron: "0 1 * * *"
+    # 17:30 IST is 12:00 UTC.
+    - cron: "0 12 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-report
+  cancel-in-progress: false
+
+jobs:
+  send-briefing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Download the project files.
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      # Install Python 3.12 and enable pip's package cache.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      # Restore the scheduled slot marker to prevent duplicate scheduled sends.
+      - name: Calculate scheduled slot
+        if: github.event_name == 'schedule'
+        id: slot
+        run: echo "slot=$(TZ=Asia/Kolkata date +%Y-%m-%d-%p)" >> "$GITHUB_OUTPUT"
+
+      # Reuse the marker saved after a successful scheduled delivery.
+      - name: Restore sent marker
+        if: github.event_name == 'schedule'
+        id: sent
+        uses: actions/cache@v4
+        with:
+          path: .sent_marker
+          key: sent-${{ steps.slot.outputs.slot }}
+
+      # Install the runtime libraries.
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      # Fetch weather and news, then send one briefing unless this slot already ran.
+      - name: Send briefing
+        if: github.event_name != 'schedule' || steps.sent.outputs.cache-hit != 'true'
+        run: python app.py
+        env:
+          SENDER_EMAIL: ${{ secrets.SENDER_EMAIL }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          RECEIVER_EMAIL: ${{ secrets.RECEIVER_EMAIL }}
+          CURRENTS_API_KEY: ${{ secrets.CURRENTS_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+
+      # Save a marker only after a successful scheduled delivery.
+      - name: Mark scheduled delivery
+        if: success() && github.event_name == 'schedule' && steps.sent.outputs.cache-hit != 'true'
+        run: date -u +%FT%TZ > .sent_marker
